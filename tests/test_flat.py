@@ -30,15 +30,19 @@ def test_forward_shape():
     assert m(idx).shape == (3, 16, m.cfg.vocab_size)
 
 
-def test_depth_attention_matches_einsum_reference():
-    # The SDPA cross-attention path must equal the straightforward einsum
-    # formulation (scores scaled by 1/sqrt(d), softmax over the pool axis).
+def test_depth_attention_paths_match_einsum_reference():
+    # depth_attention dispatches on grad mode (einsum for training, one SDPA
+    # call for no-grad inference); BOTH must equal the straightforward
+    # reference (scores scaled by 1/sqrt(d), softmax over the pool axis).
     G, d = 4, 32
     q = torch.randn(G, d)
     pool = torch.randn(2, 5, 7, d)  # (B, T, P, d)
     scores = torch.einsum("gd,btpd->btgp", q, pool) / math.sqrt(d)
     expected = torch.einsum("btgp,btpd->btgd", torch.softmax(scores, dim=-1), pool)
-    assert torch.allclose(depth_attention(q, pool), expected, atol=1e-5)
+    with torch.enable_grad():
+        assert torch.allclose(depth_attention(q, pool), expected, atol=1e-5)
+    with torch.no_grad():
+        assert torch.allclose(depth_attention(q, pool), expected, atol=1e-5)
 
 
 def test_all_params_get_finite_grads_including_queries():

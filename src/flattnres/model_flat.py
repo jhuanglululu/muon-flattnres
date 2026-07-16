@@ -18,6 +18,8 @@ with ``cat``; the buffered path serves no-grad inference.
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -36,11 +38,23 @@ def depth_attention(query: torch.Tensor, pool: torch.Tensor) -> torch.Tensor:
            serves directly as keys and values. K and V share the pool.
     returns composed inputs (B, T, G, d).
 
-    One scaled_dot_product_attention call with (B, T) as batch dims: scores
-    (B, T, G, P) softmaxed over the pool axis, default scale 1/sqrt(d). With a
+    Inference (no-grad) is one scaled_dot_product_attention call with (B, T) as
+    batch dims — a single fused kernel, which is the point at batch-1 decode.
+    Training uses the algebraically identical einsum formulation: SDPA's
+    efficient-attention *backward* is pathological at these shapes (B*T batch
+    entries with tiny L=G / S=P and huge E=d — measured 20.2 GiB peak vs 5.6
+    GiB for einsum at B=32, T=1024, G=2, P=25, d=512 on a 5090), while the
+    einsum backward only materializes the (B, T, G, P) scores. A unit test
+    pins the two paths equal.
+
+    Scores are scaled by 1/sqrt(d) and softmaxed over the pool axis. With a
     zero query the softmax is uniform, so the composed input is the mean of the
     pool entries.
     """
+    if torch.is_grad_enabled():
+        d = query.shape[-1]
+        scores = torch.einsum("gd,btpd->btgp", query, pool) / math.sqrt(d)  # (B, T, G, P)
+        return torch.einsum("btgp,btpd->btgd", torch.softmax(scores, dim=-1), pool)
     B, T = pool.shape[0], pool.shape[1]
     q = query.unsqueeze(0).unsqueeze(0).expand(B, T, -1, -1)  # (B, T, G, d)
     return F.scaled_dot_product_attention(q, pool, pool)
