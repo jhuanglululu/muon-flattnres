@@ -17,6 +17,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "pyrefly>=1.1.1",
     "pytest>=9.1.1",
     "ruff>=0.15.22",
 ]
@@ -31,6 +32,10 @@ packages = ["src/flattnres"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.pyrefly]
+# "." lets tests import scripts/ (a namespace package, not part of the wheel)
+search-path = ["src", "."]
 
 [tool.ruff]
 line-length = 100
