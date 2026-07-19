@@ -50,7 +50,16 @@ def depth_attention(query: torch.Tensor, pool: torch.Tensor) -> torch.Tensor:
     Scores are scaled by 1/sqrt(d) and softmaxed over the pool axis. With a
     zero query the softmax is uniform, so the composed input is the mean of the
     pool entries.
+
+    A single-entry pool (the first layer: only the embedding) short-circuits to
+    a broadcast of that entry — softmax over one score is 1 for ANY query, and
+    the query's gradient through it is exactly zero, so this is an identity
+    optimization, not an approximation. The first layer's queries stay at their
+    zero init either way; checkpoints are unaffected.
     """
+    if pool.shape[2] == 1:
+        B, T, _, d = pool.shape
+        return pool.expand(B, T, query.shape[0], d)
     if torch.is_grad_enabled():
         d = query.shape[-1]
         scores = torch.einsum("gd,btpd->btgp", query, pool) / math.sqrt(d)  # (B, T, G, P)

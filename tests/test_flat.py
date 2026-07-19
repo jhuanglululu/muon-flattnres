@@ -45,6 +45,20 @@ def test_depth_attention_paths_match_einsum_reference():
         assert torch.allclose(depth_attention(q, pool), expected, atol=1e-5)
 
 
+def test_depth_attention_single_entry_pool_is_identity():
+    # A pool of one entry (the first layer: only the embedding) short-circuits
+    # to a broadcast of that entry. Softmax over one score is 1 for ANY query,
+    # so this must equal the einsum reference exactly, not approximately.
+    G, d = 4, 32
+    q = torch.randn(G, d)  # deliberately nonzero — the identity holds regardless
+    pool = torch.randn(2, 5, 1, d)
+    expected = pool.expand(2, 5, G, d)
+    with torch.enable_grad():
+        assert torch.equal(depth_attention(q, pool), expected)
+    with torch.no_grad():
+        assert torch.equal(depth_attention(q, pool), expected)
+
+
 def test_all_params_get_finite_grads_including_queries():
     m = _model()
     idx = torch.randint(0, m.cfg.vocab_size, (2, 16))
@@ -52,6 +66,12 @@ def test_all_params_get_finite_grads_including_queries():
     loss.backward()
     query_grad_norm = 0.0
     for name, p in m.named_parameters():
+        if name == "layers.0.query":
+            # The first layer's routing is short-circuited (single-entry pool),
+            # so its query never enters the graph — no grad is the expected
+            # state (the einsum path's grad for it was exactly zero anyway).
+            assert p.grad is None
+            continue
         assert p.grad is not None, f"no grad for {name}"
         assert torch.isfinite(p.grad).all(), f"non-finite grad for {name}"
         if name.endswith("query"):
