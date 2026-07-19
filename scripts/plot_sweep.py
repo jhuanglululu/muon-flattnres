@@ -96,14 +96,16 @@ def load_runs(records_root: str, ckpt_root: str, training: str) -> list[Run]:
                 continue
             with open(best) as f:
                 best_val = min(r["val_loss"] for r in json.load(f))
-            steps, vals = [], []
+            # Dict keyed by step: a resumed run re-records evals for the steps it
+            # redoes; keep the last value per step and plot in step order.
+            curve: dict[int, float] = {}
             with open(rec) as f:
                 for line in f:
                     r = json.loads(line)
                     if r.get("type") == "eval":
-                        steps.append(r["step"])
-                        vals.append(r["val_loss"])
-            runs.append(Run(model, int(seed), best_val, steps, vals))
+                        curve[r["step"]] = r["val_loss"]
+            steps = sorted(curve)
+            runs.append(Run(model, int(seed), best_val, steps, [curve[s] for s in steps]))
     return runs
 
 
@@ -175,12 +177,16 @@ def plot(runs: list[Run], bench: dict[str, float] | None, mode: str, out_path: s
         ha="left",
     )
 
-    # Panel 1 — best val loss vs width.
+    # Panel 1 — best val loss as diff vs the baseline mean (0 = baseline):
+    # the penalty is the quantity the decision criterion is stated in, so plot
+    # it directly, with each mean labeled in nats and percent.
     ax = axes[0]
     _style_axes(ax, c)
+    base_vals = [r.best_val for r in by_model[BASELINE]] if BASELINE in by_model else None
+    base_mean = sum(base_vals) / len(base_vals) if base_vals else 0.0
     xs, means = [], []
     for m in sweep_present:
-        vals = [r.best_val for r in by_model[m]]
+        vals = [r.best_val - base_mean for r in by_model[m]]
         ax.scatter(
             [widths[m]] * len(vals),
             vals,
@@ -205,10 +211,24 @@ def plot(runs: list[Run], bench: dict[str, float] | None, mode: str, out_path: s
             markeredgewidth=1.2,
             zorder=4,
         )
-    if BASELINE in by_model:
-        _ref_band(ax, c, [r.best_val for r in by_model[BASELINE]], "baseline (sequential)")
+        label = f"{y:+.3f}"
+        if base_vals:
+            label += f" ({y / base_mean:+.1%})"
+        ax.annotate(
+            label,
+            xy=(x, y),
+            xytext=(0, 9),
+            textcoords="offset points",
+            ha="center",
+            fontsize=8,
+            color=c["secondary"],
+        )
+    if base_vals:
+        # Baseline sits at 0 by construction; the band is its seed spread.
+        _ref_band(ax, c, [v - base_mean for v in base_vals], "baseline (sequential)")
+    ax.margins(y=0.18)  # keep the point labels inside the axes
     _width_axis(ax, c, list(widths.values()))
-    ax.set_ylabel("best val loss", color=c["secondary"], fontsize=9)
+    ax.set_ylabel("best val loss − baseline (nats)", color=c["secondary"], fontsize=9)
 
     # Panel 2 — decode tok/s vs width (optional).
     if bench:
@@ -227,8 +247,22 @@ def plot(runs: list[Run], bench: dict[str, float] | None, mode: str, out_path: s
                 markeredgewidth=1.2,
                 zorder=4,
             )
+            if BASELINE in bench:
+                ax.annotate(
+                    f"×{y / bench[BASELINE]:.2f}",
+                    xy=(x, y),
+                    xytext=(0, 9),
+                    textcoords="offset points",
+                    ha="center",
+                    fontsize=8,
+                    color=c["secondary"],
+                )
         if BASELINE in bench:
             _ref_band(ax, c, [bench[BASELINE]], "baseline (sequential)")
+        ax.margins(y=0.15)  # headroom for the ×N labels (before pinning the origin)
+        # Zero origin: bar-of-height comparisons ("how many times baseline?")
+        # only read truthfully from a zero-based axis.
+        ax.set_ylim(bottom=0)
         _width_axis(ax, c, list(widths.values()))
         ax.set_ylabel("decode tok/s (batch 1)", color=c["secondary"], fontsize=9)
 
