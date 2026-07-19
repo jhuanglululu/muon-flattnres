@@ -69,3 +69,15 @@ def test_greedy_generation_needs_no_seed():
     model = FlatTransformer(_tiny()).eval()
     kw = dict(max_new_tokens=5, temperature=0.0, top_k=0, rep_pen=1.0, max_seq_len=32)
     assert generate_ids(model, [1, 2], **kw) == generate_ids(model, [1, 2], **kw)
+
+
+def test_embproj_only_generates_and_matches_config():
+    from scripts.generate import EmbProjOnly
+
+    cfg = _tiny()
+    model = EmbProjOnly(cfg).eval()
+    assert model.lm_head.weight is model.embed.weight  # tied like the real models
+    out = model(torch.randint(0, cfg.vocab_size, (2, 8)))
+    assert out.shape == (2, 8, cfg.vocab_size)
+    ids = generate_ids(model, [0], max_new_tokens=12, max_seq_len=cfg.max_seq_len)
+    assert len(ids) == 12 and all(0 <= i < cfg.vocab_size for i in ids)

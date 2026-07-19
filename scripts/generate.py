@@ -25,9 +25,33 @@ import torch.nn.functional as F
 from flattnres.device import get_device
 from flattnres.model_baseline import BaselineTransformer
 from flattnres.model_flat import FlatTransformer
+from flattnres.modules import RMSNorm
 from flattnres.tokenizer import FlatTokenizer
 from flattnres.train import build_model, seed_all
 from flattnres.variations import MODELS, BaselineConfig, model_config_from_dict
+
+
+class EmbProjOnly(torch.nn.Module):
+    """Embedding -> final norm -> tied lm_head, with no transformer body.
+
+    Benchmarking this (``--fake embproj``) isolates the cost every sweep model
+    shares; body-only decode time = a model's decode time minus this. Output
+    text is meaningless.
+    """
+
+    def __init__(self, cfg):
+        super().__init__()
+        self.embed = torch.nn.Embedding(cfg.vocab_size, cfg.d_model)
+        self.final_norm = RMSNorm(cfg.d_model)
+        self.lm_head = torch.nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
+        self.lm_head.weight = self.embed.weight
+        torch.nn.init.normal_(self.embed.weight, mean=0.0, std=0.02)
+
+    def init_kv_cache(self) -> list:
+        return []
+
+    def forward(self, idx, caches=None, start_pos: int = 0):
+        return self.lm_head(self.final_norm(self.embed(idx)))
 
 
 def load_model(ckpt_path: str, device: str = "cpu"):
@@ -213,10 +237,12 @@ def main():
     )
     p.add_argument(
         "--fake",
-        choices=sorted(MODELS),
+        choices=[*sorted(MODELS), "embproj"],
         help="benchmark a model variation with random weights instead of loading a "
         "checkpoint — decode/prefill speed doesn't depend on weight values, "
-        "so untrained variations can be measured (output text is gibberish)",
+        "so untrained variations can be measured (output text is gibberish). "
+        "'embproj' is embedding+projection only (no body), for isolating the "
+        "shared non-body cost",
     )
     p.add_argument(
         "--prompt", default="", help="conditioning text (empty => start from a doc boundary)"
@@ -267,7 +293,12 @@ def main():
     torch.set_float32_matmul_precision("high")
 
     tok = FlatTokenizer()
-    if args.fake:
+    if args.fake == "embproj":
+        torch.manual_seed(0)
+        cfg = MODELS["baseline"]  # sweep-shared dims: vocab 8192, d 512, seq 1024
+        model = EmbProjOnly(cfg)
+        model.to(device).eval()
+    elif args.fake:
         torch.manual_seed(0)  # reproducible random init
         model, cfg = build_model(args.fake)
         model.to(device).eval()
