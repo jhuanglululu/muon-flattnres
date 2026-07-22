@@ -114,8 +114,10 @@ class TrainingConfig(BaseModel):
     epochs: int
     batch_size: int
     overlap: int  # sliding-window overlap (window size = model max_seq_len)
-    lr: float
+    lr: float  # AdamW lr (adamw recipes: all params; muon recipes: the aux params only)
     weight_decay: float
+    optimizer: Literal["adamw", "muon"] = "adamw"  # which optimizer build_optimizer selects
+    muon_lr: float = 0.02  # Muon hidden-matrix lr (unused when optimizer == "adamw")
     max_steps: int | None = None  # cap total optimizer steps (smoke)
     val_every: int = 500  # validate every N optimizer steps
     val_batches: int = 10  # fixed eval size, independent of corpus size
@@ -163,6 +165,23 @@ TRAININGS: dict[str, TrainingConfig] = {
         compile=False,
         synthetic_data=True,
     ),
+    # Muon counterpart of `smoke`: same synthetic sanity check, exercises the
+    # Muon path (and its CPU fp32 Newton-Schulz) on the verification ladder.
+    "smoke-muon": TrainingConfig(
+        data_dir="datasets/smoke",
+        epochs=1,
+        batch_size=4,
+        overlap=8,
+        lr=3e-4,
+        weight_decay=0.1,
+        max_steps=50,
+        val_every=20,
+        val_batches=2,
+        amp_bf16=False,
+        compile=False,
+        synthetic_data=True,
+        optimizer="muon",
+    ),
     # The real recipe, identical for every model in the sweep.
     "full": TrainingConfig(
         data_dir="datasets/full",
@@ -171,6 +190,18 @@ TRAININGS: dict[str, TrainingConfig] = {
         overlap=256,
         lr=3e-4,
         weight_decay=0.1,
+    ),
+    # `full` with Muon on the hidden matmul weights (aux params stay on AdamW at
+    # `lr`, so the only variable vs `full` is the hidden-matrix optimizer).
+    "full-muon": TrainingConfig(
+        data_dir="datasets/full",
+        epochs=3,
+        batch_size=32,
+        overlap=256,
+        lr=3e-4,
+        weight_decay=0.1,
+        optimizer="muon",
+        muon_lr=0.02,
     ),
 }
 

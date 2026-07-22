@@ -40,6 +40,7 @@ from .data import WindowedDataset, ensure_smoke_data
 from .device import get_device
 from .model_baseline import BaselineTransformer
 from .model_flat import FlatTransformer
+from .muon import Muon
 from .utils import count_params
 from .variations import MODELS, TRAININGS, BaselineConfig, ModelConfig, TrainingConfig
 
@@ -86,23 +87,69 @@ def loss_fn(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
 
 
 def build_optimizer(model, tcfg: TrainingConfig):
-    """AdamW with weight decay only on >=2-D matmul weights. RMSNorm scales
-    (1-D) and the zero-init depth queries are excluded: decaying the queries
-    toward zero would fight the very differentiation that keeps the parallel
-    groups from collapsing (see ARCHITECTURE.md)."""
-    decay, no_decay = [], []
+    """Build the optimizer for a recipe. In both cases weight decay applies only
+    to >=2-D matmul weights: RMSNorm scales (1-D) and the zero-init depth queries
+    are excluded, because decaying the queries toward zero would fight the very
+    differentiation that keeps the parallel groups from collapsing (see
+    ARCHITECTURE.md). Every param group carries ``base_lr`` so the cosine
+    schedule can scale each group's own base rate (``optimizer_step``).
+
+    - ``adamw``: one AdamW over all params (decay / no-decay split), base_lr=lr.
+    - ``muon``: Muon on the hidden matmul weights (base_lr=muon_lr); everything
+      else — embeddings, the tied LM head, norms, and the depth queries — on an
+      AdamW-updated group at base_lr=lr, mirroring how ``adamw`` treats them.
+    """
+    muon_w, decay, no_decay = [], [], []
     for name, p in model.named_parameters():
         if not p.requires_grad:
             continue
-        if p.ndim < 2 or name.endswith("query"):
-            no_decay.append(p)
+        is_matmul = p.ndim >= 2 and not name.endswith("query")
+        if tcfg.optimizer == "muon" and is_matmul and name != "embed.weight":
+            muon_w.append(p)  # hidden matmul weights -> Muon
+        elif is_matmul:
+            decay.append(p)  # embeddings (and, for adamw, all matmul weights)
         else:
-            decay.append(p)
-    groups = [
-        {"params": decay, "weight_decay": tcfg.weight_decay},
-        {"params": no_decay, "weight_decay": 0.0},
-    ]
-    return torch.optim.AdamW(groups, lr=tcfg.lr, betas=(0.9, 0.95))
+            no_decay.append(p)  # 1-D norms + zero-init queries
+
+    if tcfg.optimizer == "adamw":
+        groups = [
+            {"params": decay, "weight_decay": tcfg.weight_decay, "base_lr": tcfg.lr},
+            {"params": no_decay, "weight_decay": 0.0, "base_lr": tcfg.lr},
+        ]
+        opt = torch.optim.AdamW(groups, lr=tcfg.lr, betas=(0.9, 0.95))
+        for g in opt.param_groups:  # AdamW copies defaults; keep base_lr present
+            g.setdefault("base_lr", tcfg.lr)
+        return opt
+
+    if tcfg.optimizer == "muon":
+        groups = [
+            {
+                "params": muon_w,
+                "use_muon": True,
+                "lr": tcfg.muon_lr,
+                "base_lr": tcfg.muon_lr,
+                "weight_decay": tcfg.weight_decay,
+            },
+            {
+                "params": decay,
+                "use_muon": False,
+                "lr": tcfg.lr,
+                "base_lr": tcfg.lr,
+                "weight_decay": tcfg.weight_decay,
+                "betas": (0.9, 0.95),
+            },
+            {
+                "params": no_decay,
+                "use_muon": False,
+                "lr": tcfg.lr,
+                "base_lr": tcfg.lr,
+                "weight_decay": 0.0,
+                "betas": (0.9, 0.95),
+            },
+        ]
+        return Muon(groups)
+
+    raise ValueError(f"unknown optimizer {tcfg.optimizer!r}")
 
 
 def cosine_lr(step: int, total: int, base: float, warmup: int, min_ratio: float = 0.1) -> float:
@@ -336,14 +383,18 @@ def train(
 
     def optimizer_step() -> tuple[float, float]:
         nonlocal step
-        lr = cosine_lr(step, total_steps, tcfg.lr, warmup)
+        # One cosine multiplier scales each group's own base_lr, so recipes with
+        # differing base rates (Muon's 0.02 hidden lr vs 3e-4 aux lr) keep their
+        # ratio. For AdamW every base_lr == tcfg.lr, so this is behavior-identical
+        # to scheduling a single lr; the recorded lr is the nominal tcfg.lr * mult.
+        mult = cosine_lr(step, total_steps, 1.0, warmup)
         for g in opt.param_groups:
-            g["lr"] = lr
+            g["lr"] = g["base_lr"] * mult
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
         opt.step()
         opt.zero_grad(set_to_none=True)
         step += 1
-        return lr, float(grad_norm)
+        return tcfg.lr * mult, float(grad_norm)
 
     def val_line(epoch: int):
         """Persistent aligned validation line above the moving bar; diff is the
