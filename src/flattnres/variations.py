@@ -123,6 +123,11 @@ class TrainingConfig(BaseModel):
     # to Muon's larger lr, so at the standard 0.02 lr a nominal 0.1 is ~66x the
     # effective decay AdamW applies at 3e-4 — this knob isolates that.
     muon_weight_decay: float | None = None
+    # Correct Muon's fan-out/fan-in update scale for flat's (G, in, out) weight
+    # storage, so flat and baseline get the same per-layer Muon rule. baseline's
+    # nn.Linear (out, in) is already canonical => no-op there. Off by default so
+    # existing `muon` recipes reproduce exactly (see muon.muon_update_scale).
+    muon_canonical_scale: bool = False
     max_steps: int | None = None  # cap total optimizer steps (smoke)
     val_every: int = 500  # validate every N optimizer steps
     val_batches: int = 10  # fixed eval size, independent of corpus size
@@ -236,6 +241,62 @@ TRAININGS: dict[str, TrainingConfig] = {
         optimizer="muon",
         muon_lr=0.02,
         muon_weight_decay=0.0015,
+    ),
+    # --- Layout-consistent Muon (muon_canonical_scale=True) --------------------
+    # Fixes flat's inverted fan-out/fan-in scale so flat and baseline get the same
+    # per-layer Muon rule; the flat runs above used a gentler, inconsistent scale.
+    # baseline is unaffected by the flag, so baseline/<name> == baseline/<name w/o
+    # -fix>. These re-run the comparison on a level footing.
+    "smoke-muon-fix": TrainingConfig(
+        data_dir="datasets/smoke",
+        epochs=1,
+        batch_size=4,
+        overlap=8,
+        lr=3e-4,
+        weight_decay=0.1,
+        max_steps=50,
+        val_every=20,
+        val_batches=2,
+        amp_bf16=False,
+        compile=False,
+        synthetic_data=True,
+        optimizer="muon",
+        muon_canonical_scale=True,
+    ),
+    "full-muon-fix": TrainingConfig(
+        data_dir="datasets/full",
+        epochs=3,
+        batch_size=32,
+        overlap=256,
+        lr=3e-4,
+        weight_decay=0.1,
+        optimizer="muon",
+        muon_lr=0.02,
+        muon_canonical_scale=True,
+    ),
+    "full-muon-fix-wd0": TrainingConfig(
+        data_dir="datasets/full",
+        epochs=3,
+        batch_size=32,
+        overlap=256,
+        lr=3e-4,
+        weight_decay=0.1,
+        optimizer="muon",
+        muon_lr=0.02,
+        muon_weight_decay=0.0,
+        muon_canonical_scale=True,
+    ),
+    "full-muon-fix-wdmatch": TrainingConfig(
+        data_dir="datasets/full",
+        epochs=3,
+        batch_size=32,
+        overlap=256,
+        lr=3e-4,
+        weight_decay=0.1,
+        optimizer="muon",
+        muon_lr=0.02,
+        muon_weight_decay=0.0015,
+        muon_canonical_scale=True,
     ),
 }
 

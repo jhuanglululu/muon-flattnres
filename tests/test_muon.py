@@ -10,7 +10,7 @@ import torch
 from flattnres.data import write_bin
 from flattnres.model_baseline import BaselineTransformer
 from flattnres.model_flat import FlatTransformer
-from flattnres.muon import Muon, zeropower_via_newtonschulz5
+from flattnres.muon import Muon, muon_update_scale, zeropower_via_newtonschulz5
 from flattnres.train import build_optimizer, train
 from flattnres.variations import MODELS, TRAININGS, BaselineConfig, FlatConfig, TrainingConfig
 
@@ -113,6 +113,50 @@ def test_muon_weight_decay_overrides_only_the_muon_group():
     # None falls back to weight_decay (full-muon behavior unchanged)
     fallback = build_optimizer(model, _muon_tcfg()).param_groups[0]
     assert fallback["weight_decay"] == 0.1
+
+
+def test_muon_update_scale_orientation():
+    import math
+
+    exp = math.sqrt(2944 / 512)  # ~2.398, the intended boost for a 512->2944 expand
+    # baseline nn.Linear stores (out, in): default reads size(-2) as fan_out
+    assert muon_update_scale(torch.empty(2944, 512), in_out_layout=False) == exp
+    # flat stores grouped (G, in, out): the default gives the WRONG (inverted) 1.0 ...
+    assert muon_update_scale(torch.empty(4, 512, 2944), in_out_layout=False) == 1.0
+    # ... and in_out_layout=True recovers the same scale baseline gets
+    assert muon_update_scale(torch.empty(4, 512, 2944), in_out_layout=True) == exp
+    # a contraction (1472->512) is fan_out < fan_in -> clamped to 1.0 either way
+    assert muon_update_scale(torch.empty(4, 1472, 512), in_out_layout=True) == 1.0
+
+
+def test_canonical_scale_flag_set_for_flat_only():
+    torch.manual_seed(0)
+    flat_cfg, base_cfg = MODELS["tiny"], MODELS["tiny-baseline"]
+    assert isinstance(flat_cfg, FlatConfig) and isinstance(base_cfg, BaselineConfig)
+    flat = FlatTransformer(flat_cfg)
+    base = BaselineTransformer(base_cfg)
+
+    def muon_group(model, canonical):
+        tcfg = TrainingConfig(
+            data_dir="unused",
+            epochs=1,
+            batch_size=4,
+            overlap=8,
+            lr=3e-4,
+            weight_decay=0.1,
+            optimizer="muon",
+            muon_lr=0.02,
+            muon_canonical_scale=canonical,
+        )
+        return build_optimizer(model, tcfg).param_groups[0]
+
+    # flat + canonical => the fix is applied; off (existing recipes) => not
+    assert muon_group(flat, True)["scale_in_out"] is True
+    assert muon_group(flat, False)["scale_in_out"] is False
+    # baseline is already (out, in): the flag is a no-op, so existing baseline
+    # runs are byte-for-byte reproducible whether or not -fix is used
+    assert muon_group(base, True)["scale_in_out"] is False
+    assert muon_group(base, False)["scale_in_out"] is False
 
 
 def test_routing_baseline_hidden_matmuls_to_muon():

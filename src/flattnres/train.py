@@ -127,6 +127,12 @@ def build_optimizer(model, tcfg: TrainingConfig):
         muon_wd = (
             tcfg.muon_weight_decay if tcfg.muon_weight_decay is not None else tcfg.weight_decay
         )
+        # Flat models store grouped weights (G, in, out) — transposed vs nn.Linear's
+        # (out, in) — so Muon's fan-out/fan-in scale reads the axes backwards for
+        # them. Correct it only when the recipe asks (muon_canonical_scale) and only
+        # for flat; baseline is already (out, in), so the flag is a no-op there and
+        # the default keeps existing `muon` recipes reproducing exactly.
+        scale_in_out = tcfg.muon_canonical_scale and isinstance(model, FlatTransformer)
         groups = [
             {
                 "params": muon_w,
@@ -134,6 +140,7 @@ def build_optimizer(model, tcfg: TrainingConfig):
                 "lr": tcfg.muon_lr,
                 "base_lr": tcfg.muon_lr,
                 "weight_decay": muon_wd,
+                "scale_in_out": scale_in_out,
             },
             {
                 "params": decay,

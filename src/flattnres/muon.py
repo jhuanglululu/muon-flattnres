@@ -61,11 +61,27 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int) -> torch.Tensor:
     return X.to(G.dtype)
 
 
+def muon_update_scale(g: torch.Tensor, in_out_layout: bool = False) -> float:
+    """Muon's fan-out/fan-in update scale, ``sqrt(max(1, fan_out / fan_in))``.
+
+    The last two dims are the matrix. nn.Linear stores weights ``(out, in)`` —
+    the orientation Muon's scaling assumes — so the default reads ``size(-2)`` as
+    fan_out. flattnres' grouped weights are stored ``(G, in, out)`` (transposed);
+    passing ``in_out_layout=True`` reads ``size(-1)`` as fan_out instead, so those
+    layers get the same scale their ``(out, in)`` equivalents would (without it,
+    the ratio is inverted and the flat model runs a different, gentler Muon).
+    """
+    m2, m1 = g.size(-2), g.size(-1)
+    fan_out, fan_in = (m1, m2) if in_out_layout else (m2, m1)
+    return max(1.0, fan_out / fan_in) ** 0.5
+
+
 class Muon(Optimizer):
     """Single-GPU Muon with mixed param groups.
 
     A group with ``use_muon=True`` gets the orthogonalized-momentum update
-    (keys: ``lr``, ``momentum``, ``nesterov``, ``ns_steps``, ``weight_decay``).
+    (keys: ``lr``, ``momentum``, ``nesterov``, ``ns_steps``, ``weight_decay``,
+    and optional ``scale_in_out`` — see ``muon_update_scale``; default False).
     A group with ``use_muon=False`` gets a standard decoupled-weight-decay AdamW
     update (keys: ``lr``, ``betas``, ``eps``, ``weight_decay``). Every group also
     carries ``base_lr`` so the trainer's cosine schedule can scale each group's
@@ -112,6 +128,7 @@ class Muon(Optimizer):
         nesterov = group["nesterov"]
         ns_steps = group["ns_steps"]
         wd = group["weight_decay"]
+        in_out = group.get("scale_in_out", False)
         for p in group["params"]:
             if p.grad is None:
                 continue
@@ -125,8 +142,9 @@ class Muon(Optimizer):
             update = g.add(buf, alpha=momentum) if nesterov else buf
             update = zeropower_via_newtonschulz5(update, ns_steps)
             # RMS of an orthogonal update is ~1/sqrt(max(rows,cols)); this scale
-            # matches the effective step to a well-tuned Adam step across shapes.
-            scale = max(1.0, g.size(-2) / g.size(-1)) ** 0.5
+            # matches the effective step to a well-tuned Adam step across shapes
+            # (in_out corrects the ratio for flat's transposed weight storage).
+            scale = muon_update_scale(g, in_out)
             if wd != 0.0:
                 p.mul_(1 - lr * wd)
             p.add_(update, alpha=-lr * scale)
