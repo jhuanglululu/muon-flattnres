@@ -90,6 +90,31 @@ def test_routing_flat_only_hidden_matmuls_to_muon():
     assert all(id(p) not in muon_ids for n, p in model.named_parameters() if n.endswith("query"))
 
 
+def test_muon_weight_decay_overrides_only_the_muon_group():
+    torch.manual_seed(0)
+    cfg = MODELS["tiny"]
+    assert isinstance(cfg, FlatConfig)
+    model = FlatTransformer(cfg)
+    tcfg = TrainingConfig(
+        data_dir="unused",
+        epochs=1,
+        batch_size=4,
+        overlap=8,
+        lr=3e-4,
+        weight_decay=0.1,
+        optimizer="muon",
+        muon_lr=0.02,
+        muon_weight_decay=0.0015,
+    )
+    muon_group, decay_group, no_decay_group = build_optimizer(model, tcfg).param_groups
+    assert muon_group["weight_decay"] == 0.0015  # tuned Muon-group decay
+    assert decay_group["weight_decay"] == 0.1  # embeddings keep AdamW decay
+    assert no_decay_group["weight_decay"] == 0.0
+    # None falls back to weight_decay (full-muon behavior unchanged)
+    fallback = build_optimizer(model, _muon_tcfg()).param_groups[0]
+    assert fallback["weight_decay"] == 0.1
+
+
 def test_routing_baseline_hidden_matmuls_to_muon():
     torch.manual_seed(0)
     cfg = MODELS["tiny-baseline"]

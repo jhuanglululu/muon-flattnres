@@ -118,6 +118,11 @@ class TrainingConfig(BaseModel):
     weight_decay: float
     optimizer: Literal["adamw", "muon"] = "adamw"  # which optimizer build_optimizer selects
     muon_lr: float = 0.02  # Muon hidden-matrix lr (unused when optimizer == "adamw")
+    # Weight decay for the Muon hidden-matrix group only (aux/embed decay stays
+    # at `weight_decay`). None => same as `weight_decay`. Decoupled decay couples
+    # to Muon's larger lr, so at the standard 0.02 lr a nominal 0.1 is ~66x the
+    # effective decay AdamW applies at 3e-4 — this knob isolates that.
+    muon_weight_decay: float | None = None
     max_steps: int | None = None  # cap total optimizer steps (smoke)
     val_every: int = 500  # validate every N optimizer steps
     val_batches: int = 10  # fixed eval size, independent of corpus size
@@ -192,7 +197,9 @@ TRAININGS: dict[str, TrainingConfig] = {
         weight_decay=0.1,
     ),
     # `full` with Muon on the hidden matmul weights (aux params stay on AdamW at
-    # `lr`, so the only variable vs `full` is the hidden-matrix optimizer).
+    # `lr`, so the only variable vs `full` is the hidden-matrix optimizer). The
+    # Muon group inherits weight_decay=0.1, which — coupled to lr 0.02 — is a much
+    # stronger *effective* decay than AdamW's; the two variants below isolate it.
     "full-muon": TrainingConfig(
         data_dir="datasets/full",
         epochs=3,
@@ -202,6 +209,33 @@ TRAININGS: dict[str, TrainingConfig] = {
         weight_decay=0.1,
         optimizer="muon",
         muon_lr=0.02,
+    ),
+    # No weight decay on the Muon group (the modded-nanoGPT default). Aux/embed
+    # params keep AdamW decay 0.1, exactly as in `full`.
+    "full-muon-wd0": TrainingConfig(
+        data_dir="datasets/full",
+        epochs=3,
+        batch_size=32,
+        overlap=256,
+        lr=3e-4,
+        weight_decay=0.1,
+        optimizer="muon",
+        muon_lr=0.02,
+        muon_weight_decay=0.0,
+    ),
+    # Muon group decay tuned so its *effective* per-step decay (muon_lr * wd)
+    # matches AdamW's (lr * wd): 0.02 * 0.0015 == 3e-4 * 0.1 == 3e-5. This is the
+    # apples-to-apples "same regularization, only the update rule differs" run.
+    "full-muon-wdmatch": TrainingConfig(
+        data_dir="datasets/full",
+        epochs=3,
+        batch_size=32,
+        overlap=256,
+        lr=3e-4,
+        weight_decay=0.1,
+        optimizer="muon",
+        muon_lr=0.02,
+        muon_weight_decay=0.0015,
     ),
 }
 

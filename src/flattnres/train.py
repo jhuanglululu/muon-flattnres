@@ -122,13 +122,18 @@ def build_optimizer(model, tcfg: TrainingConfig):
         return opt
 
     if tcfg.optimizer == "muon":
+        # Muon group decay is independent of the aux/embed decay: decoupled decay
+        # couples to Muon's larger lr, so it is tuned separately (see variations).
+        muon_wd = (
+            tcfg.muon_weight_decay if tcfg.muon_weight_decay is not None else tcfg.weight_decay
+        )
         groups = [
             {
                 "params": muon_w,
                 "use_muon": True,
                 "lr": tcfg.muon_lr,
                 "base_lr": tcfg.muon_lr,
-                "weight_decay": tcfg.weight_decay,
+                "weight_decay": muon_wd,
             },
             {
                 "params": decay,
